@@ -1,5 +1,6 @@
 use super::*;
 use anyhow::Context as _;
+use gpui::AsyncApp;
 use prost::Message;
 use text::{EditOperation, UndoOperation};
 
@@ -327,6 +328,7 @@ impl Database {
     pub async fn leave_channel_buffers(
         &self,
         connection: ConnectionId,
+        cx: &AsyncApp,
     ) -> Result<Vec<LeftChannelBuffer>> {
         self.transaction(|tx| async move {
             #[derive(Debug, Clone, Copy, EnumIter, DeriveColumn)]
@@ -347,7 +349,7 @@ impl Database {
             let mut result = Vec::new();
             for channel_id in channel_ids {
                 let left_channel_buffer = self
-                    .leave_channel_buffer_internal(channel_id, connection, &tx)
+                    .leave_channel_buffer_internal(channel_id, connection, &tx, cx)
                     .await?;
                 result.push(left_channel_buffer);
             }
@@ -362,6 +364,7 @@ impl Database {
         channel_id: ChannelId,
         connection: ConnectionId,
         tx: &DatabaseTransaction,
+        cx: &AsyncApp,
     ) -> Result<LeftChannelBuffer> {
         let result = channel_buffer_collaborator::Entity::delete_many()
             .filter(
@@ -404,7 +407,7 @@ impl Database {
         drop(rows);
 
         if collaborators.is_empty() {
-            self.snapshot_channel_buffer(channel_id, tx).await?;
+            self.snapshot_channel_buffer(channel_id, tx, cx).await?;
         }
 
         Ok(LeftChannelBuffer {
@@ -694,6 +697,7 @@ impl Database {
         &self,
         channel_id: ChannelId,
         tx: &DatabaseTransaction,
+        cx: &AsyncApp,
     ) -> Result<()> {
         let buffer = self.get_channel_buffer(channel_id, tx).await?;
         let (base_text, operations, _) = self.get_buffer_state(&buffer, tx).await?;
@@ -705,8 +709,9 @@ impl Database {
             clock::ReplicaId::LOCAL,
             text::BufferId::new(1).unwrap(),
             base_text,
+            cx,
         );
-        text_buffer.apply_ops(operations.into_iter().filter_map(operation_from_wire));
+        text_buffer.apply_ops(operations.into_iter().filter_map(operation_from_wire), cx);
 
         let base_text = text_buffer.text();
         let epoch = buffer.epoch + 1;

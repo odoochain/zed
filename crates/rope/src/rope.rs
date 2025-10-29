@@ -268,11 +268,21 @@ impl Rope {
         const PARALLEL_THRESHOLD: usize = 4 * (2 * sum_tree::TREE_BASE);
 
         if new_chunks.len() >= PARALLEL_THRESHOLD {
-            let new_chunks =
-                unsafe { std::mem::transmute::<Vec<&str>, Vec<&'static str>>(new_chunks) };
-            self.chunks
-                .async_extend(new_chunks.into_iter().map(Chunk::new), cx)
-                .await;
+            let cx2 = cx.clone();
+            cx.scoped(|scope| {
+                // SAFETY: transmuting to 'static is safe because the future is scoped
+                // and the underlying string data cannot go out of scope because dropping the scope
+                // will wait for the task to finish
+                let new_chunks =
+                    unsafe { std::mem::transmute::<Vec<&str>, Vec<&'static str>>(new_chunks) };
+
+                let async_extend = self
+                    .chunks
+                    .async_extend(new_chunks.into_iter().map(Chunk::new), cx2);
+
+                scope.spawn(async_extend);
+            })
+            .await;
         } else {
             self.chunks
                 .extend(new_chunks.into_iter().map(Chunk::new), ());

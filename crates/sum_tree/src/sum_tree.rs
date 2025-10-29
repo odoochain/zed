@@ -16,6 +16,8 @@ pub const TREE_BASE: usize = 2;
 pub const TREE_BASE: usize = 6;
 
 pub trait BackgroundSpawn {
+    type Scope<'a>: BackgroundSpawnScope<'a>;
+
     type Task<R>: Future<Output = R> + Send + Sync
     where
         R: Send + Sync;
@@ -25,6 +27,14 @@ pub trait BackgroundSpawn {
     ) -> Self::Task<R>
     where
         R: Send + Sync + 'static;
+
+    fn scoped<'scope, F>(&'scope self, scheduler: F) -> impl Future<Output = ()>
+    where
+        F: FnOnce(&mut Self::Scope<'scope>);
+}
+
+pub trait BackgroundSpawnScope<'a> {
+    fn spawn(&mut self, future: impl Future<Output = ()> + Send + Sync + 'a);
 }
 
 /// An item that can be stored in a [`SumTree`]
@@ -311,7 +321,7 @@ impl<T: Item> SumTree<T> {
         }
     }
 
-    pub async fn from_iter_async<'cx, I, S>(iter: I, spawn: S) -> Self
+    pub async fn from_iter_async<I, S>(iter: I, spawn: S) -> Self
     where
         T: 'static + Send + Sync,
         for<'a> T::Summary: Summary<Context<'a> = ()> + Send + Sync,
@@ -626,9 +636,10 @@ impl<T: Item> SumTree<T> {
         S: BackgroundSpawn,
         I: IntoIterator<Item = T> + 'static,
         T: 'static + Send + Sync,
-        for<'a> T::Summary: Summary<Context<'a> = ()> + Send + Sync,
+        for<'b> T::Summary: Summary<Context<'b> = ()> + Send + Sync,
     {
-        self.append(Self::from_iter_async(iter, spawn).await, ());
+        let other = Self::from_iter_async(iter, spawn);
+        self.append(other.await, ());
     }
 
     pub fn push(&mut self, item: T, cx: <T::Summary as Summary>::Context<'_>) {
@@ -1094,7 +1105,9 @@ mod tests {
     #[test]
     fn test_random() {
         struct NoSpawn;
+        struct NoSpawnScope<'a>(PhantomData<&'a ()>);
         impl BackgroundSpawn for NoSpawn {
+            type Scope<'a> = NoSpawnScope<'a>;
             type Task<R>
                 = std::pin::Pin<Box<dyn Future<Output = R> + Sync + Send>>
             where
@@ -1107,6 +1120,17 @@ mod tests {
                 R: Send + Sync + 'static,
             {
                 Box::pin(future)
+            }
+            async fn scoped<'scope, F>(&self, scheduler: F)
+            where
+                F: FnOnce(&mut Self::Scope<'scope>),
+            {
+                scheduler(&mut NoSpawnScope(PhantomData))
+            }
+        }
+        impl<'a> BackgroundSpawnScope<'a> for NoSpawnScope<'a> {
+            fn spawn(&mut self, future: impl Future<Output = ()> + Send + Sync + 'a) {
+                pollster::block_on(future);
             }
         }
 
@@ -1510,30 +1534,6 @@ mod tests {
             if ix == 1 { Some(1) } else { None }
         });
         assert_eq!(SumTree::from_iter(iterator, ()).items(()), vec![1]);
-    }
-
-    #[test]
-    fn test_from_async_stream() {
-        struct NoSpawn;
-        impl BackgroundSpawn for NoSpawn {
-            type Task<R>
-                = std::pin::Pin<Box<dyn Future<Output = R> + Sync + Send>>
-            where
-                R: Send + Sync;
-            fn background_spawn<R>(
-                &self,
-                future: impl Future<Output = R> + Send + Sync + 'static,
-            ) -> Self::Task<R>
-            where
-                R: Send + Sync + 'static,
-            {
-                Box::pin(future)
-            }
-        }
-        let items: Vec<u8> = (0..255).collect();
-        let async_tree = pollster::block_on(SumTree::from_iter_async(items.clone(), NoSpawn));
-        let iter_tree = SumTree::from_iter(items, ());
-        assert_eq!(async_tree, iter_tree);
     }
 
     #[derive(Clone, Default, Debug)]

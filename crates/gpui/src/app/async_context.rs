@@ -1,12 +1,13 @@
 use crate::{
     AnyView, AnyWindowHandle, App, AppCell, AppContext, BackgroundExecutor, BorrowAppContext,
     Entity, EventEmitter, Focusable, ForegroundExecutor, Global, PromptButton, PromptLevel, Render,
-    Reservation, Result, Subscription, Task, VisualContext, Window, WindowHandle,
+    Reservation, Result, Scope, Subscription, Task, VisualContext, Window, WindowHandle,
 };
 use anyhow::{Context as _, anyhow};
 use derive_more::{Deref, DerefMut};
 use futures::channel::oneshot;
 use std::{future::Future, rc::Weak};
+use sum_tree::BackgroundSpawnScope;
 
 use super::{Context, WeakEntity};
 
@@ -257,6 +258,34 @@ impl AsyncApp {
         util::defer(move || {
             entity.update(&mut cx, f).ok();
         })
+    }
+}
+
+impl sum_tree::BackgroundSpawn for BackgroundExecutor {
+    type Scope<'a> = Scope<'a>;
+
+    type Task<R>
+        = Task<R>
+    where
+        R: Send + Sync;
+    fn background_spawn<R>(&self, future: impl Future<Output = R> + Send + 'static) -> Self::Task<R>
+    where
+        R: Send + Sync + 'static,
+    {
+        self.spawn(future)
+    }
+
+    async fn scoped<'scope, F>(&'scope self, scheduler: F)
+    where
+        F: FnOnce(&mut Self::Scope<'scope>),
+    {
+        self.scoped(scheduler).await;
+    }
+}
+
+impl<'a> BackgroundSpawnScope<'a> for Scope<'a> {
+    fn spawn(&mut self, future: impl Future<Output = ()> + Send + Sync + 'a) {
+        self.spawn(future)
     }
 }
 

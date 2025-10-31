@@ -74,15 +74,15 @@ impl LiveSettings {
             );
 
             let denoise_enabled = AudioSettings::get_global(cx).denoise;
-            #[cfg(debug_assertions)]
+            #[cfg(any(debug_assertions, target_os = "windows"))]
             {
                 static DENOISE_WARNING_SEND: AtomicBool = AtomicBool::new(false);
                 if denoise_enabled && !DENOISE_WARNING_SEND.load(Ordering::Relaxed) {
                     DENOISE_WARNING_SEND.store(true, Ordering::Relaxed);
-                    log::warn!("Denoise does not work on debug builds, not enabling")
+                    log::warn!("Denoise does not work on debug builds or Windows, not enabling")
                 }
             }
-            #[cfg(not(debug_assertions))]
+            #[cfg(all(not(debug_assertions), not(target_os = "windows")))]
             LIVE_SETTINGS
                 .denoise
                 .store(denoise_enabled, Ordering::Relaxed);
@@ -97,11 +97,11 @@ impl LiveSettings {
             .auto_speaker_volume
             .store(init_settings.auto_speaker_volume, Ordering::Relaxed);
         let denoise_enabled = AudioSettings::get_global(cx).denoise;
-        #[cfg(debug_assertions)]
+        #[cfg(any(debug_assertions, target_os = "windows"))]
         if denoise_enabled {
-            log::warn!("Denoise does not work on debug builds, not enabling")
+            log::warn!("Denoise does not work on debug builds or Windows, not enabling")
         }
-        #[cfg(not(debug_assertions))]
+        #[cfg(all(not(debug_assertions), not(target_os = "windows")))]
         LIVE_SETTINGS
             .denoise
             .store(denoise_enabled, Ordering::Relaxed);

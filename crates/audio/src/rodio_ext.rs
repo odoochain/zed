@@ -24,6 +24,46 @@ pub struct ReplayDurationTooShort;
 // These all require constant sources (so the span is infinitely long)
 // this is not guaranteed by rodio however we know it to be true in all our
 // applications. Rodio desperately needs a constant source concept.
+// Simple wrapper that passes through the audio without denoising
+pub struct PassthroughSource<S: Source>(S);
+
+impl<S: Source> PassthroughSource<S> {
+    // Add set_enabled method to match Denoiser interface
+    pub fn set_enabled(&mut self, _enabled: bool) {
+        // Do nothing for passthrough source
+    }
+}
+
+impl<S: Source> Iterator for PassthroughSource<S> {
+    type Item = S::Item;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.0.next()
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.0.size_hint()
+    }
+}
+
+impl<S: Source> Source for PassthroughSource<S> {
+    fn current_span_len(&self) -> Option<usize> {
+        self.0.current_span_len()
+    }
+
+    fn channels(&self) -> ChannelCount {
+        self.0.channels()
+    }
+
+    fn sample_rate(&self) -> SampleRate {
+        self.0.sample_rate()
+    }
+
+    fn total_duration(&self) -> Option<Duration> {
+        self.0.total_duration()
+    }
+}
+
 pub trait RodioExt: Source + Sized {
     fn process_buffer<const N: usize, F>(self, callback: F) -> ProcessBuffer<N, Self, F>
     where
@@ -36,7 +76,10 @@ pub trait RodioExt: Source + Sized {
         duration: Duration,
     ) -> Result<(Replay, Replayable<Self>), ReplayDurationTooShort>;
     fn take_samples(self, n: usize) -> TakeSamples<Self>;
+    #[cfg(not(target_os = "windows"))]
     fn denoise(self) -> Result<Denoiser<Self>, DenoiserError>;
+    #[cfg(target_os = "windows")]
+    fn denoise(self) -> Result<PassthroughSource<Self>, DenoiserError>;
     fn constant_params(
         self,
         channel_count: ChannelCount,
@@ -120,9 +163,16 @@ impl<S: Source> RodioExt for S {
             left_to_take: n,
         }
     }
+    #[cfg(not(target_os = "windows"))]
     fn denoise(self) -> Result<Denoiser<Self>, DenoiserError> {
-        let res = Denoiser::try_new(self);
-        res
+        // On non-Windows platforms, use the actual Denoiser
+        Denoiser::try_new(self)
+    }
+    
+    #[cfg(target_os = "windows")]
+    fn denoise(self) -> Result<PassthroughSource<Self>, DenoiserError> {
+        // On Windows, return a simple wrapper that passes through the audio without denoising
+        Ok(PassthroughSource(self))
     }
     fn constant_params(
         self,
